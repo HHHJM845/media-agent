@@ -1,0 +1,6 @@
+{
+  "name": "Creator Workbench",
+  "description": "内容创作者协同工作台，包含内容管理、热点选题、脚本编辑、配图审核和发布中心",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
