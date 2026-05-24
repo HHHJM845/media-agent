@@ -1,24 +1,190 @@
 import { Header } from '../components/Header';
 import { Wand2, X, Plus, Trash2, RefreshCw, ImagePlus, PlusCircle, ArrowRight, Palette } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useAppState } from '../domain/AppStateContext';
+import { applyMockImageGeneration } from '../domain/workflow';
+import { ImageGroup, ScriptSegment } from '../domain/content';
+import {
+  addScriptTag,
+  addSegmentAfterLast,
+  deleteSegment,
+  regenerateScript,
+  removeScriptTag,
+  rewriteSegment,
+} from '../domain/scriptEditing';
 
-const PARAGRAPHS = [
-  {
-    id: 1,
-    content: '当第一台计算机诞生时，我们从未想象过它会进化成今天的样子。AI不仅是一个工具，它是我们认知的延伸，是我们通向未来的数字阶梯。今天，我们将探讨这种深层的共生关系。',
-    visualDesc: '展示一台黑白复古电脑缓慢过渡到现代超薄显示屏的延时摄影，背景由黑暗转为明亮的数字光流。',
-    img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuBhqIvh2YnkafiUatD_51kWwdLzTSPsK8vsAwOG2tf7f6geSighPPu1sBVtB-Q7-Tw-ObAtwQ9SO3Qj38SqlseG71085kLq1sBJiBPHN4iyMK1f1yQ3Rmjhd1vLJh9pJajk4tRTu4EH0HHuDLVvGEWPl1P9Gg7QoxdvU5fhoovR2Mo7UslnnMNPEruc2lp3mZKvLddg8GNEGpXeOROJNHzuZXhJLDrnVW_FYgZUdTWK2mw9z7UN63zqdUkUcjx3FKcIMqBf7STYvyg',
-  },
-  {
-    id: 2,
-    content: '在医疗领域，AI正在帮助我们解码生命最深处的秘密。蛋白质折叠、药物研发，曾经需要几十年的研究，现在仅需数小时。这不仅仅是速度的提升，更是生命质量的飞跃。',
-    visualDesc: 'DNA双螺旋结构以复杂的3D几何形态展开，无数发光的节点在结构间跃动，呈现一种科学与艺术结合的美感。',
-    img: 'https://lh3.googleusercontent.com/aida-public/AB6AXuBEiYa9vg6wJJHkL-7CAPBqupAVOsxS-oD7fx2BFGiHSqwCJF0v4MGmMfskvPg_p4ljVuGDMl34-mjKkUS5jnjwI08DU7FrPaqVDFRhCpPRIg_Xc6s3sNHInBATBlYR9vfdqzDy7VDsfCWXSnIiZOolwoIrfgjX6XXpltI3qs5ZAP1rTgp9_bqO9Er_ra4ezJTBwC8lyQkXTnnbu7ammcQObxzDKlMOmNWef87iu_3-VqpE0M_izuIognDpcbG5_4Nd-zXaSkHks7o',
-  }
-];
+interface ScriptResponsePayload {
+  ok: boolean;
+  script?: {
+    title: string;
+    tags: string[];
+    cover_prompt: string;
+    segments: ScriptSegment[];
+  };
+  segment?: ScriptSegment;
+  error?: string;
+}
+
+interface BatchImageGenerationPayload {
+  ok: boolean;
+  status?: 'pending_review';
+  cover_image?: ImageGroup;
+  segments?: Array<{ index: number; image_prompt: string; image_group: ImageGroup }>;
+  error?: string;
+}
 
 export function Editor() {
-  const [title, setTitle] = useState('探索未来的数字生活：AI与人类的协同进化');
+  const { contentId } = useParams();
+  const navigate = useNavigate();
+  const { getContent, saveContent, settings } = useAppState();
+  const content = getContent(contentId);
+  const [title, setTitle] = useState(content?.title || '');
+  const [newTag, setNewTag] = useState('');
+
+  useEffect(() => {
+    setTitle(content?.title || '');
+  }, [content?.id, content?.title]);
+
+  if (!content) {
+    return (
+      <div className="flex-1 flex flex-col min-h-0 bg-surface-bright">
+        <Header leftContent={<h1 className="text-h2 font-bold text-primary-container">脚本编辑</h1>} />
+        <div className="p-xl text-on-surface-variant">还没有内容。请先从热点选题创建一篇内容。</div>
+      </div>
+    );
+  }
+
+  const saveTitle = (nextTitle: string) => {
+    setTitle(nextTitle);
+    saveContent({ ...content, title: nextTitle });
+  };
+
+  const startImageReview = async () => {
+    let generated = applyMockImageGeneration({ ...content, title }, settings.defaultImageModel);
+
+    try {
+      const response = await fetch('http://localhost:3001/api/images/generate-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contentId: content.id,
+          coverPrompt: content.cover_prompt,
+          model: settings.defaultImageModel,
+          candidateCount: 3,
+          referenceImage: settings.ipReferenceImage,
+          segments: content.segments.map((segment) => ({
+            index: segment.index,
+            image_prompt: segment.image_prompt,
+          })),
+        }),
+      });
+      const payload = await response.json() as BatchImageGenerationPayload;
+
+      if (!response.ok || !payload.ok || !payload.cover_image || !payload.segments) {
+        throw new Error(payload.error || '批量配图请求失败');
+      }
+
+      generated = {
+        ...content,
+        title,
+        status: payload.status || 'pending_review',
+        cover_image: payload.cover_image,
+        segments: content.segments.map((segment) => {
+          const generatedSegment = payload.segments?.find((item) => item.index === segment.index);
+
+          return {
+            ...segment,
+            image_group: generatedSegment?.image_group,
+          };
+        }),
+      };
+    } catch {
+      generated = applyMockImageGeneration({ ...content, title }, settings.defaultImageModel);
+    }
+
+    saveContent(generated);
+    navigate(`/review/${generated.id}`);
+  };
+
+  const saveRegeneratedScript = async () => {
+    let updated = regenerateScript({ ...content, title }, {
+      ipAlias: settings.ipAlias,
+      stylePrompt: settings.stylePrompt,
+    });
+
+    try {
+      const response = await fetch('http://localhost:3001/api/script/regenerate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: content.topic,
+          ipAlias: settings.ipAlias,
+          stylePrompt: settings.stylePrompt,
+        }),
+      });
+      const payload = await response.json() as ScriptResponsePayload;
+
+      if (!response.ok || !payload.ok || !payload.script) {
+        throw new Error(payload.error || '脚本重新生成请求失败');
+      }
+
+      updated = {
+        ...content,
+        title: payload.script.title,
+        tags: payload.script.tags,
+        cover_prompt: payload.script.cover_prompt,
+        segments: payload.script.segments,
+      };
+    } catch {
+      updated = regenerateScript({ ...content, title }, {
+        ipAlias: settings.ipAlias,
+        stylePrompt: settings.stylePrompt,
+      });
+    }
+
+    saveContent(updated);
+    setTitle(updated.title);
+  };
+
+  const saveRewrittenSegment = async (segmentIndex: number) => {
+    let updated = rewriteSegment(content, segmentIndex);
+
+    try {
+      const response = await fetch('http://localhost:3001/api/script/rewrite-segment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: content.topic,
+          segmentIndex,
+          ipAlias: settings.ipAlias,
+          stylePrompt: settings.stylePrompt,
+        }),
+      });
+      const payload = await response.json() as ScriptResponsePayload;
+
+      if (!response.ok || !payload.ok || !payload.segment) {
+        throw new Error(payload.error || '段落重写请求失败');
+      }
+
+      updated = {
+        ...content,
+        segments: content.segments.map((segment) => (
+          segment.index === segmentIndex ? payload.segment as ScriptSegment : segment
+        )),
+      };
+    } catch {
+      updated = rewriteSegment(content, segmentIndex);
+    }
+
+    saveContent(updated);
+  };
+
+  const addTag = () => {
+    const updated = addScriptTag(content, newTag);
+    saveContent(updated);
+    setNewTag('');
+  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-surface-bright relative">
@@ -26,7 +192,10 @@ export function Editor() {
         leftContent={<h1 className="text-h2 font-bold text-primary-container">CreatorWorkbench</h1>}
         rightContent={
           <>
-            <button className="flex items-center gap-xs px-md py-sm rounded border border-outline-variant hover:bg-surface-container transition-colors text-label-md font-bold text-primary-container">
+            <button
+              onClick={() => void saveRegeneratedScript()}
+              className="flex items-center gap-xs px-md py-sm rounded border border-outline-variant hover:bg-surface-container transition-colors text-label-md font-bold text-primary-container"
+            >
               <Wand2 className="w-[18px] h-[18px]" />
               重新生成整篇
             </button>
@@ -45,21 +214,41 @@ export function Editor() {
                 placeholder="请输入脚本标题..." 
                 type="text" 
                 value={title}
-                onChange={e => setTitle(e.target.value)}
+                onChange={e => saveTitle(e.target.value)}
               />
               <div className="absolute bottom-0 left-0 w-full h-[2px] bg-primary-container scale-x-0 group-focus-within:scale-x-100 transition-transform origin-left"></div>
             </div>
             
             <div className="flex flex-wrap items-center gap-md">
-              {['人工智能', '未来主义', '科技趋势'].map(tag => (
+              {content.tags.map(tag => (
                 <div key={tag} className="flex items-center gap-xs px-sm py-xs bg-surface-container-highest text-on-surface-variant rounded text-label-sm">
                   # {tag}
-                  <button className="hover:bg-on-surface-variant/10 rounded-full p-[2px] transition-colors">
+                  <button
+                    onClick={() => saveContent(removeScriptTag(content, tag))}
+                    className="hover:bg-on-surface-variant/10 rounded-full p-[2px] transition-colors"
+                    aria-label={`删除标签 ${tag}`}
+                  >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
-              <button className="flex items-center gap-xs px-sm py-xs border border-dashed border-outline-variant text-on-surface-variant rounded text-label-sm hover:border-primary-container hover:text-primary-container transition-colors">
+              <div className="flex items-center gap-xs px-sm py-xs border border-dashed border-outline-variant rounded">
+                <input
+                  className="bg-transparent outline-none text-label-sm w-24 placeholder:text-outline"
+                  placeholder="新标签"
+                  value={newTag}
+                  onChange={(event) => setNewTag(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      addTag();
+                    }
+                  }}
+                />
+              </div>
+              <button
+                onClick={addTag}
+                className="flex items-center gap-xs px-sm py-xs border border-dashed border-outline-variant text-on-surface-variant rounded text-label-sm hover:border-primary-container hover:text-primary-container transition-colors"
+              >
                 <Plus className="w-3.5 h-3.5" />
                 添加标签
               </button>
@@ -73,24 +262,31 @@ export function Editor() {
               <textarea 
                 className="w-full h-24 p-md bg-surface-container-low border border-outline-variant rounded-lg font-body-md text-body-md focus:ring-1 focus:ring-primary-container focus:outline-none transition-all resize-none outline-none" 
                 placeholder="描述视频的整体视觉基调..."
-                defaultValue="极简主义未来风格，充满赛博朋克感的蓝紫色调环境，一个半透明的数字人类轮廓在发光的电路板前沉思，柔和的电影感光效。"
+                defaultValue={content.cover_prompt}
+                onBlur={(event) => saveContent({ ...content, cover_prompt: event.target.value })}
               />
             </div>
           </section>
 
           <div className="space-y-lg">
-            {PARAGRAPHS.map((p, idx) => (
-              <article key={p.id} className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden shadow-sm hover:shadow-md transition-shadow group">
+            {content.segments.map((p, idx) => (
+              <article key={p.index} className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden shadow-sm hover:shadow-md transition-shadow group">
                 <div className="flex justify-between items-center px-lg py-md bg-surface-container-low border-b border-outline-variant">
                   <div className="flex items-center gap-sm">
                     <span className="w-2 h-2 rounded-full bg-primary-container"></span>
                     <span className="text-label-sm font-bold text-primary-container uppercase tracking-wider">第 {String(idx + 1).padStart(2, '0')} 段</span>
                   </div>
                   <div className="flex items-center gap-md opacity-0 group-hover:opacity-100 transition-opacity">
-                    <button className="text-primary-container hover:underline text-label-sm flex items-center gap-xs">
+                    <button
+                      onClick={() => void saveRewrittenSegment(p.index)}
+                      className="text-primary-container hover:underline text-label-sm flex items-center gap-xs"
+                    >
                       <RefreshCw className="w-4 h-4" />重写本段
                     </button>
-                    <button className="text-error hover:underline text-label-sm flex items-center gap-xs">
+                    <button
+                      onClick={() => saveContent(deleteSegment(content, p.index))}
+                      className="text-error hover:underline text-label-sm flex items-center gap-xs"
+                    >
                       <Trash2 className="w-4 h-4" />删除
                     </button>
                   </div>
@@ -100,21 +296,31 @@ export function Editor() {
                   <div className="lg:col-span-3 p-lg border-b lg:border-b-0 lg:border-r border-outline-variant">
                     <label className="block text-label-sm font-bold text-on-surface-variant uppercase mb-md">正文文案</label>
                     <textarea 
+                      key={`${content.id}-${p.index}-text-${p.text}`}
                       className="w-full h-40 bg-surface-container-low border border-outline-variant rounded-lg p-md focus:ring-1 focus:ring-primary-container focus:outline-none text-body-md font-body-md leading-relaxed resize-none transition-all outline-none" 
                       placeholder="输入本段的口播稿或字幕内容..."
-                      defaultValue={p.content}
+                      defaultValue={p.text}
+                      onBlur={(event) => {
+                        const segments = content.segments.map((segment) => segment.index === p.index ? { ...segment, text: event.target.value } : segment);
+                        saveContent({ ...content, segments });
+                      }}
                     />
                   </div>
                   <div className="lg:col-span-2 p-lg">
                     <label className="block text-label-sm font-bold text-on-surface-variant uppercase mb-md">配图描述与预览</label>
                     <div className="space-y-md">
                       <textarea 
+                        key={`${content.id}-${p.index}-prompt-${p.image_prompt}`}
                         className="w-full h-24 bg-surface-container-low border border-outline-variant rounded-lg p-md focus:ring-1 focus:ring-primary-container focus:outline-none text-body-md font-body-md text-on-surface-variant italic resize-none outline-none" 
                         placeholder="描述视觉画面..."
-                        defaultValue={p.visualDesc}
+                        defaultValue={p.image_prompt}
+                        onBlur={(event) => {
+                          const segments = content.segments.map((segment) => segment.index === p.index ? { ...segment, image_prompt: event.target.value } : segment);
+                          saveContent({ ...content, segments });
+                        }}
                       />
                       <div className="aspect-video bg-surface-container-low rounded-lg border border-outline-variant overflow-hidden relative group/img">
-                        <img className="w-full h-full object-cover transition-transform duration-300 group-hover/img:scale-105" src={p.img} />
+                        <img className="w-full h-full object-cover transition-transform duration-300 group-hover/img:scale-105" src={p.image_group?.candidates[0]?.src || 'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=800&q=80'} />
                         <div className="absolute inset-0 bg-primary-container/40 flex items-center justify-center opacity-0 group-hover/img:opacity-100 transition-opacity cursor-pointer">
                           <button className="px-md py-sm bg-white text-primary-container rounded-lg font-bold text-label-md shadow-lg flex items-center gap-sm">
                             <ImagePlus className="w-[18px] h-[18px]" />更换画面
@@ -128,7 +334,10 @@ export function Editor() {
             ))}
           </div>
 
-          <button className="w-full mt-lg py-xl border-2 border-dashed border-outline-variant rounded-xl flex items-center justify-center gap-sm text-on-surface-variant hover:border-primary-container hover:text-primary-container hover:bg-surface-container transition-all group">
+          <button
+            onClick={() => saveContent(addSegmentAfterLast(content))}
+            className="w-full mt-lg py-xl border-2 border-dashed border-outline-variant rounded-xl flex items-center justify-center gap-sm text-on-surface-variant hover:border-primary-container hover:text-primary-container hover:bg-surface-container transition-all group"
+          >
             <PlusCircle className="w-7 h-7 group-hover:scale-110 transition-transform" />
             <span className="text-label-md font-bold">添加新段落</span>
           </button>
@@ -137,7 +346,7 @@ export function Editor() {
 
       <footer className="absolute bottom-0 right-0 left-0 bg-surface-container-lowest border-t border-outline-variant p-md flex justify-between items-center z-40">
         <div className="flex items-center gap-md px-lg">
-          <span className="text-body-md text-on-surface-variant">共 2 个段落 · 预计视频时长 00:45</span>
+          <span className="text-body-md text-on-surface-variant">共 {content.segments.length} 个段落 · 图文脚本</span>
           <div className="w-px h-4 bg-outline-variant"></div>
           <span className="text-caption text-outline italic">最后保存于: 2023-11-24 10:20:15</span>
         </div>
@@ -145,7 +354,10 @@ export function Editor() {
           <button className="px-xl py-sm border border-primary-container text-primary-container rounded-lg font-bold text-label-md hover:bg-surface-container-low transition-all">
             存为草稿
           </button>
-          <button className="px-xl py-sm bg-primary-container text-white rounded-lg font-bold text-label-md hover:shadow-lg transition-all active:scale-[0.98] flex items-center gap-sm">
+          <button
+            onClick={() => void startImageReview()}
+            className="px-xl py-sm bg-primary-container text-white rounded-lg font-bold text-label-md hover:shadow-lg transition-all active:scale-[0.98] flex items-center gap-sm"
+          >
             确认脚本，开始配图
             <ArrowRight className="w-[18px] h-[18px]" />
           </button>

@@ -48,10 +48,18 @@ export function Sidebar() {
           <Plus className="w-[18px] h-[18px]" />
           <span>新建项目</span>
         </button>
-        <button className="flex items-center gap-md px-lg py-sm text-on-surface-variant hover:bg-surface-container-highest transition-all duration-200 ease-in-out text-label-md w-full">
+        <Link
+          to="/settings"
+          className={cn(
+            "flex items-center gap-md px-lg py-sm hover:bg-surface-container-highest transition-all duration-200 ease-in-out text-label-md w-full",
+            location.pathname === '/settings'
+              ? "text-primary-container font-bold bg-surface-container-high"
+              : "text-on-surface-variant"
+          )}
+        >
           <Settings className="w-5 h-5" />
           <span>设置</span>
-        </button>
+        </Link>
       </div>
     </aside>
   );

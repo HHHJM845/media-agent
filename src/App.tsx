@@ -10,6 +10,8 @@ import { HotTopics } from './pages/HotTopics';
 import { Editor } from './pages/Editor';
 import { Review } from './pages/Review';
 import { Publish } from './pages/Publish';
+import { Settings } from './pages/Settings';
+import { AppStateProvider } from './domain/AppStateContext';
 
 const router = createBrowserRouter([
   {
@@ -29,18 +31,37 @@ const router = createBrowserRouter([
         element: <Editor />
       },
       {
+        path: 'editor/:contentId',
+        element: <Editor />
+      },
+      {
         path: 'review',
+        element: <Review />
+      },
+      {
+        path: 'review/:contentId',
         element: <Review />
       },
       {
         path: 'publish',
         element: <Publish />
+      },
+      {
+        path: 'publish/:contentId',
+        element: <Publish />
+      },
+      {
+        path: 'settings',
+        element: <Settings />
       }
     ]
   }
 ]);
 
 export default function App() {
-  return <RouterProvider router={router} />;
+  return (
+    <AppStateProvider>
+      <RouterProvider router={router} />
+    </AppStateProvider>
+  );
 }
-

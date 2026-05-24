@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+data/app-state.json
+data/assets/test_*/
+data/assets/ip-reference/main.jpeg

@@ -1,230 +1,172 @@
+import { ChangeEvent, Fragment, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { CheckCircle2, ImageOff, RefreshCw, Send, Sparkles, Upload } from 'lucide-react';
 import { Header } from '../components/Header';
-import { Sparkles, CheckCircle2, RefreshCw, Upload, ImageOff, Plus, Send } from 'lucide-react';
+import { useAppState } from '../domain/AppStateContext';
+import { canEnterPublish, ContentItem, ImageGroup, ImageModel } from '../domain/content';
+import {
+  approveImageGroup,
+  regenerateImageGroup,
+  rejectImageGroup,
+  ReviewTarget,
+  selectImageCandidate,
+  uploadReplacementImage,
+} from '../domain/imageReview';
 import { cn } from '../lib/utils';
-import { useState } from 'react';
 
-const CANDIDATES_COVER = [
-  { id: 1, src: 'https://lh3.googleusercontent.com/aida-public/AB6AXuDO5SHQWxfZIVgJbv_vH-JVHFRvmESGXV9qNenQsWmsqdQhV6-86hYT_bLgqWPJQ4OZ8nvusF_bz_HIHX8l63LctWOCMpww5lm3cZlgh-V3aSim7oquEvucfkaknAA78jyN-fllo0yHY3HoZKa_FSQarQYtxr2zwBHu8NWck0Ed7XFSXqSkL-POEIMIUGljfs6T8GJreDbj5ZIM6bagjduLedzECfZYWd6uWUIsOKH504kp0YB245NrWLVfr5nUiC1wSuNGRMQcHvg', selected: true },
-  { id: 2, src: 'https://lh3.googleusercontent.com/aida-public/AB6AXuD_GrgSQD5eCFmO3KHMAR8S82xK_Zz_fn1LVqUTyqxIZId6ozmXW0CN8DN5Mg5hPZvhOJ6tOEUT4QyUVxZFFBLWZArkjvzucZuEeGFzQmXiZUHH2FZ4V14ewo0-a1xSLWaSKzHl-XNjEccyDYXgh_X-m_PuE2f0AC3-Nqvvglvvb7fzgUC3vovrADEpNuhbSdN2T3UC0iF7kU-N2wieK7Qq2021yEx20o4Mj2X7efDQN7pBZTj9eWYcCGBG6atS46g64Fu5sUNiqQI', selected: false },
-  { id: 3, src: 'https://lh3.googleusercontent.com/aida-public/AB6AXuAoPRqoA91mSEwGMMC4YAzf_WvxyihDBAq2NxP4blBy0wQK_w8zQz7uMlV1EN2Lt1ZhZ2GKWH1QHnL-Bx791H9IFJnZCtvG99clrC3CMDmE6AEcL6U0Ll6gBqDBJBD8GUlzrZSwTW2t2dTnJyIOgZQKzXmNIwVmbomzhUYiY3O-iq22DoPSO34bNrpxZdrunGrUSmv_W_-PmDOXBaRO4gOvveB4slXa5i8L42rclXtp_m--etI-S8zXF9RxNifucwdlfrszC27rZkk', selected: false },
+const IMAGE_MODELS: Array<{ label: string; value: ImageModel }> = [
+  { label: 'GPT Image 2', value: 'gpt-image-2' },
+  { label: 'Nano Banana 2', value: 'nano-banana-2' },
+  { label: 'Seedream', value: 'seedream' },
 ];
 
+interface ImageGenerationPayload {
+  ok: boolean;
+  group?: ImageGroup;
+  error?: string;
+}
+
 export function Review() {
-  const [coverSelected, setCoverSelected] = useState(1);
+  const { contentId } = useParams();
+  const navigate = useNavigate();
+  const { getContent, saveContent, settings } = useAppState();
+  const content = getContent(contentId);
+  const [modelByGroup, setModelByGroup] = useState<Record<string, ImageModel>>({});
+
+  if (!content) {
+    return (
+      <div className="flex-1 flex flex-col min-h-0 bg-surface-bright">
+        <Header leftContent={<h1 className="text-h2 font-bold text-primary-container">配图审核</h1>} />
+        <div className="p-xl text-on-surface-variant">还没有可审核内容。请先完成脚本并开始配图。</div>
+      </div>
+    );
+  }
+
+  const totalImages = 1 + content.segments.length;
+  const approvedImages = Number(content.cover_image?.status === 'approved')
+    + content.segments.filter((segment) => segment.image_group?.status === 'approved').length;
+  const rejectedImages = Number(content.cover_image?.status === 'rejected')
+    + content.segments.filter((segment) => segment.image_group?.status === 'rejected').length;
+  const pendingImages = totalImages - approvedImages - rejectedImages;
+  const canPublish = canEnterPublish(content);
+
+  const saveAndStay = (nextContent: ContentItem) => {
+    saveContent(nextContent);
+  };
+
+  const regenerateViaApi = async (
+    target: ReviewTarget,
+    segmentIndex: number,
+    prompt: string,
+    model: ImageModel,
+  ) => {
+    let nextContent = regenerateImageGroup(content, target, segmentIndex, { prompt, model });
+
+    try {
+      const response = await fetch('http://localhost:3001/api/images/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contentId: content.id,
+          prompt,
+          model,
+          target,
+          segmentIndex,
+          candidateCount: 3,
+          referenceImage: settings.ipReferenceImage,
+        }),
+      });
+      const payload = await response.json() as ImageGenerationPayload;
+
+      if (!response.ok || !payload.ok || !payload.group) {
+        throw new Error(payload.error || '配图生成请求失败');
+      }
+
+      nextContent = replaceImageGroup(content, target, segmentIndex, payload.group);
+    } catch {
+      nextContent = regenerateImageGroup(content, target, segmentIndex, { prompt, model });
+    }
+
+    saveAndStay(nextContent);
+  };
+
+  const goPublish = () => {
+    if (!canPublish) {
+      return;
+    }
+
+    const nextContent = { ...content, status: 'pending_publish' as const };
+    saveContent(nextContent);
+    navigate(`/publish/${nextContent.id}`);
+  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-surface-bright relative">
-      <Header 
+      <Header
         leftContent={
           <>
             <h1 className="text-h2 font-bold text-primary-container">配图审核</h1>
             <div className="h-4 w-px bg-outline-variant mx-sm"></div>
             <div className="flex flex-col">
-              <span className="text-body-md font-bold">未来实验室：2024 年度报告</span>
+              <span className="text-body-md font-bold">{content.title || content.topic}</span>
               <div className="flex items-center gap-sm">
                 <div className="w-32 h-1.5 bg-surface-container-low rounded-full overflow-hidden">
-                  <div className="w-1/2 h-full bg-secondary"></div>
+                  <div className="h-full bg-secondary" style={{ width: `${(approvedImages / totalImages) * 100}%` }} />
                 </div>
-                <span className="text-caption text-secondary font-bold">已通过 3/6</span>
+                <span className="text-caption text-secondary font-bold">已通过 {approvedImages}/{totalImages}</span>
               </div>
             </div>
           </>
         }
-        rightContent={
-          <div className="flex gap-sm">
-            <button className="px-md py-sm border border-outline text-on-surface font-bold text-label-md rounded hover:bg-surface-container transition-colors">
-              保存草稿
-            </button>
-            <button className="px-md py-sm bg-primary-container text-white font-bold text-label-md rounded hover:opacity-90 transition-all">
-              导出
-            </button>
-          </div>
-        }
       />
 
       <main className="p-xl pb-40 max-w-[1200px] w-full mx-auto overflow-y-auto custom-scrollbar flex-1">
-        
-        <section className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden shadow-sm mb-lg">
-          <div className="p-lg border-b border-outline-variant bg-surface-container-low flex items-center gap-sm">
-            <Sparkles className="w-5 h-5 text-primary-container" />
-            <h3 className="text-h2 font-bold text-primary-container">封面图</h3>
-          </div>
-          <div className="flex flex-col md:flex-row">
-            <div className="flex-1 p-lg border-r border-outline-variant space-y-md">
-              <div>
-                <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-xs">正文文案</label>
-                <textarea 
-                  className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md focus:ring-1 focus:ring-primary-container outline-none custom-scrollbar h-24 resize-none" 
-                  defaultValue="未来实验室 2024 年度视觉报告。探索人工智能、生物科技与可持续能源的交汇点，揭秘改变人类未来的关键技术路径。"
-                />
-              </div>
-              <div>
-                <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-xs">配图画面描述</label>
-                <textarea 
-                  className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md focus:ring-1 focus:ring-primary-container outline-none custom-scrollbar h-24 resize-none" 
-                  defaultValue="超现实主义数字艺术，一个发光的莫比乌斯环代表无限循环的科技与自然。色调以深蓝色、青绿色和点状金光为主。极简背景，具有深邃的科技感和未来感。"
-                />
-              </div>
-            </div>
-            
-            <div className="w-full md:w-[480px] p-lg flex flex-col justify-between">
-              <div>
-                <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-md">候选图片</label>
-                <div className="grid grid-cols-3 gap-sm mb-lg">
-                  {CANDIDATES_COVER.map(img => (
-                    <div 
-                      key={img.id}
-                      onClick={() => setCoverSelected(img.id)}
-                      className={cn(
-                        "relative group cursor-pointer aspect-square rounded-lg overflow-hidden transition-all",
-                        coverSelected === img.id 
-                          ? "border-2 border-secondary" 
-                          : "border border-outline-variant hover:border-primary-container"
-                      )}
-                    >
-                      <img src={img.src} className="w-full h-full object-cover" />
-                      {coverSelected === img.id && (
-                        <>
-                          <div className="absolute inset-0 bg-secondary/20 flex items-center justify-center">
-                            <CheckCircle2 className="w-6 h-6 text-white" />
-                          </div>
-                          <div className="absolute bottom-0 left-0 right-0 bg-secondary text-white text-[10px] text-center py-0.5 font-bold">
-                            已选择
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-              
-              <div className="flex flex-wrap items-center justify-between gap-md mt-auto">
-                <div className="flex gap-sm">
-                  <button className="flex items-center gap-xs px-md py-sm bg-primary-container text-white rounded font-bold text-label-md hover:opacity-90 transition-all active:scale-95">
-                    <RefreshCw className="w-[18px] h-[18px]" />
-                    <span>重新生成</span>
-                  </button>
-                  <select className="bg-surface-container-low border border-outline-variant rounded px-sm text-label-md focus:ring-1 focus:ring-primary-container outline-none">
-                    <option>GPT Image 2</option>
-                    <option>Nano Banana 2</option>
-                  </select>
-                </div>
-                <div className="flex items-center gap-md">
-                  <button className="p-sm text-on-surface-variant hover:text-primary-container transition-colors">
-                    <Upload className="w-5 h-5" />
-                  </button>
-                  <div className="flex items-center gap-xs bg-surface-container rounded-full p-1 border border-outline-variant">
-                    <button className="px-4 py-1.5 rounded-full text-label-sm transition-all bg-secondary text-white shadow-sm font-bold">通过</button>
-                    <button className="px-4 py-1.5 rounded-full text-label-sm transition-all text-on-surface-variant hover:bg-surface-container-high font-bold">不通过</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
+        {content.cover_image && (
+          <ImageReviewPanel
+            title="封面图"
+            indexLabel="封面"
+            target="cover"
+            segmentIndex={0}
+            text={content.title || content.topic}
+            group={content.cover_image}
+            model={modelByGroup.cover || content.cover_image.model || settings.defaultImageModel}
+            onModelChange={(model) => setModelByGroup({ ...modelByGroup, cover: model })}
+            onSelect={(candidateId) => saveAndStay(selectImageCandidate(content, 'cover', 0, candidateId))}
+            onApprove={() => saveAndStay(approveImageGroup(content, 'cover', 0))}
+            onReject={() => saveAndStay(rejectImageGroup(content, 'cover', 0))}
+            onRegenerate={(prompt, model) => void regenerateViaApi('cover', 0, prompt, model)}
+            onUpload={(src) => saveAndStay(uploadReplacementImage(content, 'cover', 0, src))}
+          />
+        )}
 
         <div className="flex items-center justify-between mb-md pt-lg">
           <h3 className="text-h2 font-bold text-primary-container">段落配图审核</h3>
-          <span className="text-label-sm text-on-surface-variant font-medium">共 5 个段落</span>
+          <span className="text-label-sm text-on-surface-variant font-medium">共 {content.segments.length} 个段落</span>
         </div>
 
         <section className="space-y-lg">
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col md:flex-row hover:shadow-md transition-shadow">
-            <div className="flex-1 p-lg border-r border-outline-variant space-y-md">
-              <div className="flex items-center gap-sm mb-xs">
-                <span className="w-6 h-6 rounded bg-primary-container text-white text-label-sm flex items-center justify-center font-bold">01</span>
-                <label className="text-label-sm text-on-surface-variant font-bold uppercase">正文文案</label>
-              </div>
-              <textarea 
-                className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md outline-none custom-scrollbar h-20 resize-none focus:ring-1 focus:ring-primary-container"
-                defaultValue="生成式人工智能正在重塑数字内容的边界。在过去的一年里，我们见证了从单纯的文本生成到多模态交互的巨大飞跃，AI 已经成为创作者不可或缺的协作者。"
-              />
-              <label className="block text-label-sm text-on-surface-variant font-bold uppercase mt-md mb-xs">配图画面描述</label>
-              <textarea 
-                className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md outline-none custom-scrollbar h-16 resize-none focus:ring-1 focus:ring-primary-container"
-                defaultValue="人类手指与机器人手指轻轻触碰，指尖产生微弱的蓝色电火花。背景是模糊的代码流和柔和的白光。"
-              />
-            </div>
-            
-            <div className="w-full md:w-[480px] p-lg flex flex-col justify-between">
-              <div>
-                <div className="grid grid-cols-3 gap-sm mb-lg">
-                  <div className="relative aspect-square rounded-lg border border-outline-variant overflow-hidden group cursor-pointer hover:border-primary-container transition-all">
-                    <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuCk8TmpDJyCYXzgEgc8pWFju0HJvKU7JsnDmYAWy5NskKb8t9yTwCZq6_g2P0P2wfCa9Pk_HyV7_sezaNUpW_pCc6LYB06sGby2ueiKT0o9KhxQoVZYyP9i8VsK6wYfAj_dKP4AzBPolM5it3FBt3HYcWywmMSdwBmtWG4yPDrc1igFivq31BIDCYUmqBvaGrGc2zflAz3AOIAXiKgxrKdpK0ZhlzEqSvaYwWd3snbDfeY6LFfTHcz0oZnheshBIknNp-0v43c3ViE" className="w-full h-full object-cover opacity-60" />
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/5 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <span className="bg-white text-primary-container text-[10px] px-2 py-1 rounded font-bold">选择</span>
-                    </div>
-                  </div>
-                  <div className="relative aspect-square rounded-lg border-2 border-secondary overflow-hidden">
-                    <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuAAcRmwnWWGrjlyuthefWx52O-BjiLs5oagkhVqm6LbFzZpkJJ8pZdnz7_rqaH5RW6JfIxI86AKjetteYlvfUbvtuxdlYGuIXEuPRA5RtoZ8DCwVZFmTFyxElaWK-V5nceTR-Gy_aEwyhLXYCTZGiBPz7N3lf5S7NxtpM8LDRs4eLxesdy3p3jAziiJKfL0fOnRSN_Naj1BdgBocTvopgrJb6C8ePO5xNi7WhsxWc-Km2nC1Sw8VL0mot8gSEz021hxU39zeZqjd5I" className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-secondary/10 flex items-center justify-center">
-                      <CheckCircle2 className="w-6 h-6 text-white" />
-                    </div>
-                  </div>
-                  <div className="relative aspect-square rounded-lg border border-outline-variant overflow-hidden bg-surface-container flex flex-col items-center justify-center gap-2">
-                    <ImageOff className="w-6 h-6 text-outline" />
-                    <span className="text-[10px] text-on-surface-variant">生成失败</span>
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-md mt-auto">
-                <button className="flex items-center gap-xs px-md py-sm bg-surface-container-high text-on-surface font-bold text-label-md rounded hover:bg-surface-dim transition-all">
-                  <RefreshCw className="w-[18px] h-[18px]" />
-                  重新生成
-                </button>
-                <div className="flex items-center gap-xs bg-surface-container rounded-full p-1 border border-outline-variant">
-                  <button className="px-4 py-1.5 rounded-full text-label-sm transition-all bg-secondary text-white shadow-sm font-bold">通过</button>
-                  <button className="px-4 py-1.5 rounded-full text-label-sm transition-all text-on-surface-variant hover:bg-surface-container-high font-bold">不通过</button>
-                </div>
-              </div>
-            </div>
-          </div>
-          
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col md:flex-row hover:shadow-md transition-shadow">
-            <div className="flex-1 p-lg border-r border-outline-variant space-y-md">
-              <div className="flex items-center gap-sm mb-xs">
-                <span className="w-6 h-6 rounded bg-primary-container text-white text-label-sm flex items-center justify-center font-bold">02</span>
-                <label className="text-label-sm text-on-surface-variant font-bold uppercase">正文文案</label>
-              </div>
-              <textarea 
-                className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md outline-none custom-scrollbar h-20 resize-none focus:ring-1 focus:ring-primary-container"
-                defaultValue="可持续能源不仅是环境的需求，更是未来经济增长的核心动力。通过智能电网与新型储能技术，我们正在构建一个更加清洁的电力基座。"
-              />
-              <label className="block text-label-sm text-on-surface-variant font-bold uppercase mt-md mb-xs">配图画面描述</label>
-              <textarea 
-                className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md outline-none custom-scrollbar h-16 resize-none focus:ring-1 focus:ring-primary-container"
-                defaultValue="航拍视角下的现代光伏发电场，排列整齐的蓝色电池板在大地上形成有节奏的几何图案。清晨的阳光照射下，反射出明亮的光辉。"
-              />
-            </div>
-            
-            <div className="w-full md:w-[480px] p-lg flex flex-col justify-between">
-              <div>
-                <div className="grid grid-cols-3 gap-sm mb-lg">
-                  <div className="relative aspect-square rounded-lg border border-outline-variant overflow-hidden group cursor-pointer hover:border-primary-container transition-all">
-                    <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuCE4rolw-zf0yCrIw1OBBHYDGQ2VeQLyR2Zhyqptb3v9hL0kokBxKalFNMGB5s4LGPLvY3ACWwCzJwuCGDCTJxbxdLmb91yIBF8AO1-VSMJz-SngTkokdzbBbt4xUre1ls7cATB-u8g35RAiLYPmdQoTPTTdI_rT647_Z5zEQaI_ZKMifKztNvuJU7-bEw4IKW-8dVhRmh9UvCZTrlirh4Kgccm9yrZVI-v0_mxVkfwFh7JZZlNKrjvUkHUA6GO5XGY3s5wO3552HU" className="w-full h-full object-cover" />
-                  </div>
-                  <div className="relative aspect-square rounded-lg border border-outline-variant overflow-hidden group cursor-pointer hover:border-primary-container transition-all">
-                    <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuDdYhNIU4xuQ1R-AHWQzytUxFC8BCTYjYeDtbKZQ7lfx3iontpAQ98aX7bR36YXmqbJkXDtIKJMlpJaD2tyVkSYUFEZR4-ZJkwi4vq7GM8hI3XJ0mIXsl8HChZKp7drnVZ0DWoZKpvf3NkRTAkfm4u-jHmRXDFDLkD95wqoZr_pCY8-73p-RcWD4yM7HzDBnEGjpottfys8dMuc3KOZOkUGM2eSGW9eBRx4x4fGO79KtkKvp9sC0tvnJhmAhgm6-1hIBnAwHkTarFM" className="w-full h-full object-cover" />
-                  </div>
-                  <div className="relative aspect-square rounded-lg border border-outline-variant overflow-hidden bg-surface-container flex items-center justify-center cursor-pointer hover:border-primary-container transition-all">
-                    <Plus className="w-10 h-10 text-outline" />
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-md mt-auto">
-                <button className="flex items-center gap-xs px-md py-sm bg-surface-container-high text-on-surface font-bold text-label-md rounded hover:bg-surface-dim transition-all">
-                  <RefreshCw className="w-[18px] h-[18px]" />
-                  重新生成
-                </button>
-                <div className="flex items-center gap-xs bg-surface-container rounded-full p-1 border border-outline-variant">
-                  <button className="px-4 py-1.5 rounded-full text-label-sm transition-all text-on-surface-variant hover:bg-surface-container-high font-bold">通过</button>
-                  <button className="px-4 py-1.5 rounded-full text-label-sm transition-all bg-tertiary-container text-on-tertiary-container font-bold shadow-inner">待审核</button>
-                </div>
-              </div>
-            </div>
-          </div>
+          {content.segments.map((segment) => (
+            <Fragment key={segment.index}>
+              {segment.image_group && (
+                <ImageReviewPanel
+                  title={`第 ${String(segment.index).padStart(2, '0')} 段`}
+                  indexLabel={String(segment.index).padStart(2, '0')}
+                  target="segment"
+                  segmentIndex={segment.index}
+                  text={segment.text}
+                  group={segment.image_group}
+                  model={modelByGroup[`segment-${segment.index}`] || segment.image_group.model || settings.defaultImageModel}
+                  onModelChange={(model) => setModelByGroup({ ...modelByGroup, [`segment-${segment.index}`]: model })}
+                  onSelect={(candidateId) => saveAndStay(selectImageCandidate(content, 'segment', segment.index, candidateId))}
+                  onApprove={() => saveAndStay(approveImageGroup(content, 'segment', segment.index))}
+                  onReject={() => saveAndStay(rejectImageGroup(content, 'segment', segment.index))}
+                  onRegenerate={(prompt, model) => void regenerateViaApi('segment', segment.index, prompt, model)}
+                  onUpload={(src) => saveAndStay(uploadReplacementImage(content, 'segment', segment.index, src))}
+                />
+              )}
+            </Fragment>
+          ))}
         </section>
-
       </main>
 
       <div className="absolute bottom-0 right-0 left-0 bg-white/80 backdrop-blur-md border-t border-outline-variant p-md flex justify-center items-center z-50 h-24">
@@ -232,26 +174,232 @@ export function Review() {
           <div className="flex flex-col">
             <span className="text-label-sm text-on-surface-variant font-bold mb-1">审核状态统计</span>
             <div className="flex gap-md">
-              <div className="flex items-center gap-xs">
-                <div className="w-2 h-2 rounded-full bg-secondary"></div>
-                <span className="text-caption font-bold">已通过: 3</span>
-              </div>
-              <div className="flex items-center gap-xs">
-                <div className="w-2 h-2 rounded-full bg-tertiary-container"></div>
-                <span className="text-caption font-bold text-on-tertiary-container">待审核: 2</span>
-              </div>
-              <div className="flex items-center gap-xs">
-                <div className="w-2 h-2 rounded-full bg-error"></div>
-                <span className="text-caption font-bold text-error">未通过: 1</span>
-              </div>
+              <StatusDot color="bg-secondary" label={`已通过: ${approvedImages}`} />
+              <StatusDot color="bg-tertiary-container" label={`待审核: ${pendingImages}`} />
+              <StatusDot color="bg-error" label={`未通过: ${rejectedImages}`} danger />
             </div>
           </div>
-          <button className="px-xl py-3 bg-primary-container text-white text-h2 font-bold rounded-full flex items-center gap-md shadow-xl hover:shadow-2xl hover:scale-[1.02] active:scale-95 transition-all">
-            <span>全部审核完成，去发布</span>
+          <button
+            onClick={goPublish}
+            disabled={!canPublish}
+            className={cn(
+              "px-xl py-3 text-white text-h2 font-bold rounded-full flex items-center gap-md shadow-xl transition-all",
+              canPublish
+                ? "bg-primary-container hover:shadow-2xl hover:scale-[1.02] active:scale-95"
+                : "bg-outline-variant cursor-not-allowed shadow-none"
+            )}
+          >
+            <span>{canPublish ? '全部审核完成，去发布' : '全部通过后可发布'}</span>
             <Send className="w-6 h-6" />
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function replaceImageGroup(
+  content: ContentItem,
+  target: ReviewTarget,
+  segmentIndex: number,
+  group: ImageGroup,
+): ContentItem {
+  if (target === 'cover') {
+    return {
+      ...content,
+      cover_image: group,
+    };
+  }
+
+  return {
+    ...content,
+    segments: content.segments.map((segment) => (
+      segment.index === segmentIndex ? { ...segment, image_group: group } : segment
+    )),
+  };
+}
+
+interface ImageReviewPanelProps {
+  title: string;
+  indexLabel: string;
+  target: ReviewTarget;
+  segmentIndex: number;
+  text: string;
+  group: ImageGroup;
+  model: ImageModel;
+  onModelChange: (model: ImageModel) => void;
+  onSelect: (candidateId: string) => void;
+  onApprove: () => void;
+  onReject: () => void;
+  onRegenerate: (prompt: string, model: ImageModel) => void | Promise<void>;
+  onUpload: (src: string) => void;
+}
+
+function ImageReviewPanel({
+  title,
+  indexLabel,
+  target,
+  segmentIndex,
+  text,
+  group,
+  model,
+  onModelChange,
+  onSelect,
+  onApprove,
+  onReject,
+  onRegenerate,
+  onUpload,
+}: ImageReviewPanelProps) {
+  const [prompt, setPrompt] = useState(group.prompt);
+
+  const upload = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    onUpload(URL.createObjectURL(file));
+  };
+
+  return (
+    <section className="bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden shadow-sm mb-lg">
+      <div className="p-lg border-b border-outline-variant bg-surface-container-low flex items-center gap-sm">
+        {target === 'cover' ? (
+          <Sparkles className="w-5 h-5 text-primary-container" />
+        ) : (
+          <span className="w-6 h-6 rounded bg-primary-container text-white text-label-sm flex items-center justify-center font-bold">{indexLabel}</span>
+        )}
+        <h3 className="text-h2 font-bold text-primary-container">{title}</h3>
+        <span className={cn(
+          "ml-auto px-sm py-xs rounded text-caption font-bold",
+          group.status === 'approved' && "bg-emerald-100 text-emerald-800",
+          group.status === 'rejected' && "bg-red-100 text-red-700",
+          group.status === 'pending' && "bg-tertiary-fixed text-on-tertiary-fixed"
+        )}>
+          {group.status === 'approved' ? '已通过' : group.status === 'rejected' ? '未通过' : '待审核'}
+        </span>
+      </div>
+
+      <div className="flex flex-col md:flex-row">
+        <div className="flex-1 p-lg border-r border-outline-variant space-y-md">
+          <div>
+            <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-xs">正文文案</label>
+            <textarea
+              className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md focus:ring-1 focus:ring-primary-container outline-none custom-scrollbar h-24 resize-none"
+              value={text}
+              readOnly
+            />
+          </div>
+          <div>
+            <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-xs">配图画面描述</label>
+            <textarea
+              className="w-full bg-surface-container-low border border-outline-variant rounded p-sm text-body-md focus:ring-1 focus:ring-primary-container outline-none custom-scrollbar h-24 resize-none"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="w-full md:w-[480px] p-lg flex flex-col justify-between">
+          <div>
+            <label className="block text-label-sm text-on-surface-variant font-bold uppercase mb-md">候选图片</label>
+            <div className="grid grid-cols-3 gap-sm mb-lg">
+              {group.candidates.map((candidate) => {
+                const selected = group.selected_candidate_id === candidate.id;
+
+                return (
+                  <button
+                    key={candidate.id}
+                    onClick={() => onSelect(candidate.id)}
+                    className={cn(
+                      "relative group cursor-pointer aspect-square rounded-lg overflow-hidden transition-all",
+                      selected ? "border-2 border-secondary" : "border border-outline-variant hover:border-primary-container"
+                    )}
+                    aria-label="选择候选图片"
+                  >
+                    <img src={candidate.src} className="w-full h-full object-cover" />
+                    {selected && (
+                      <>
+                        <div className="absolute inset-0 bg-secondary/20 flex items-center justify-center">
+                          <CheckCircle2 className="w-6 h-6 text-white" />
+                        </div>
+                        <div className="absolute bottom-0 left-0 right-0 bg-secondary text-white text-[10px] text-center py-0.5 font-bold">
+                          已选择
+                        </div>
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+              {group.candidates.length === 0 && (
+                <div className="aspect-square rounded-lg border border-outline-variant overflow-hidden bg-surface-container flex flex-col items-center justify-center gap-2">
+                  <ImageOff className="w-6 h-6 text-outline" />
+                  <span className="text-[10px] text-on-surface-variant">暂无候选</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-md mt-auto">
+            <div className="flex gap-sm">
+              <button
+                onClick={() => onRegenerate(prompt, model)}
+                className="flex items-center gap-xs px-md py-sm bg-primary-container text-white rounded font-bold text-label-md hover:opacity-90 transition-all active:scale-95"
+              >
+                <RefreshCw className="w-[18px] h-[18px]" />
+                <span>重新生成</span>
+              </button>
+              <select
+                value={model}
+                onChange={(event) => onModelChange(event.target.value as ImageModel)}
+                className="bg-surface-container-low border border-outline-variant rounded px-sm text-label-md focus:ring-1 focus:ring-primary-container outline-none"
+              >
+                {IMAGE_MODELS.map((item) => (
+                  <option key={item.value} value={item.value}>{item.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-md">
+              <label className="p-sm text-on-surface-variant hover:text-primary-container transition-colors cursor-pointer" aria-label="上传替换图片">
+                <Upload className="w-5 h-5" />
+                <input className="hidden" type="file" accept="image/*" onChange={upload} />
+              </label>
+              <div className="flex items-center gap-xs bg-surface-container rounded-full p-1 border border-outline-variant">
+                <button
+                  onClick={onApprove}
+                  className={cn(
+                    "px-4 py-1.5 rounded-full text-label-sm transition-all font-bold",
+                    group.status === 'approved'
+                      ? "bg-secondary text-white shadow-sm"
+                      : "text-on-surface-variant hover:bg-surface-container-high"
+                  )}
+                >
+                  通过
+                </button>
+                <button
+                  onClick={onReject}
+                  className={cn(
+                    "px-4 py-1.5 rounded-full text-label-sm transition-all font-bold",
+                    group.status === 'rejected'
+                      ? "bg-error text-white shadow-sm"
+                      : "text-on-surface-variant hover:bg-surface-container-high"
+                  )}
+                >
+                  不通过
+                </button>
+              </div>
+            </div>
+          </div>
+          <p className="text-caption text-on-surface-variant mt-sm">目标：{target === 'cover' ? '封面' : `第 ${segmentIndex} 段`}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function StatusDot({ color, label, danger = false }: { color: string; label: string; danger?: boolean }) {
+  return (
+    <div className="flex items-center gap-xs">
+      <div className={cn("w-2 h-2 rounded-full", color)}></div>
+      <span className={cn("text-caption font-bold", danger && "text-error")}>{label}</span>
     </div>
   );
 }
