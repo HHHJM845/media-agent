@@ -13,6 +13,7 @@ import {
   validateImageGenerationRequest,
 } from './server/imageApi';
 import { createPublishDryRunResponse, createSauStatusResponse, PublishRequestBody, validatePublishRequest } from './server/publishApi';
+import { writePublishPackage } from './server/publishPackage';
 import {
   createGeneratedScriptResponse,
   createRewrittenSegmentResponse,
@@ -346,6 +347,33 @@ app.post('/api/social-auto-upload/upload-note', async (req, res) => {
       command,
       error: error instanceof Error ? error.message : String(error),
     });
+  }
+});
+
+app.post('/api/publish-package/export', async (req, res) => {
+  const body = req.body as { contentId?: string; title?: string; note?: string; tags?: string[]; images?: string[] };
+
+  if (!body.contentId) {
+    res.status(400).json({ ok: false, error: 'contentId is required' });
+    return;
+  }
+  if (!body.title || !body.note || !Array.isArray(body.images) || body.images.length === 0) {
+    res.status(400).json({ ok: false, error: 'title, note, and images are required' });
+    return;
+  }
+
+  try {
+    const result = await writePublishPackage({
+      contentId: body.contentId,
+      title: body.title,
+      note: body.note,
+      tags: body.tags || [],
+      images: body.images,
+    });
+
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
   }
 });
 

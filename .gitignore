@@ -7,5 +7,6 @@ coverage/
 .env*
 !.env.example
 data/app-state.json
+data/exports/
 data/assets/test_*/
 data/assets/ip-reference/main.jpeg

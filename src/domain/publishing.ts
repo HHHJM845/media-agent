@@ -103,8 +103,10 @@ function createPublishRecord(platform: PublishPlatform): PublishRecord {
 }
 
 function findSelectedImage(group: NonNullable<ContentItem['cover_image']>): string | undefined {
-  return group.candidates.find((candidate) => candidate.id === group.selected_candidate_id)?.src
-    || group.candidates.find((candidate) => candidate.status === 'approved')?.src;
+  const selected = group.candidates.find((candidate) => candidate.id === group.selected_candidate_id);
+  const approved = group.candidates.find((candidate) => candidate.status === 'approved');
+
+  return selected?.local_path || selected?.src || approved?.local_path || approved?.src;
 }
 
 function updatePublishRecord(

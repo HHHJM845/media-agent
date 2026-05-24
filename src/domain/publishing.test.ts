@@ -87,7 +87,7 @@ describe('publishing helpers', () => {
         selected_candidate_id: 'cover-2',
         candidates: [
           { id: 'cover-1', src: 'cover-a.png', status: 'pending' as const },
-          { id: 'cover-2', src: 'cover-b.png', status: 'approved' as const },
+          { id: 'cover-2', src: 'cover-b-url.png', local_path: '/tmp/cover-b.png', status: 'approved' as const },
         ],
       },
       segments: [
@@ -99,7 +99,7 @@ describe('publishing helpers', () => {
             prompt: '第一段画面',
             status: 'approved' as const,
             selected_candidate_id: 'segment-1-1',
-            candidates: [{ id: 'segment-1-1', src: 'segment-1.png', status: 'approved' as const }],
+            candidates: [{ id: 'segment-1-1', src: 'segment-1-url.png', local_path: '/tmp/segment-1.png', status: 'approved' as const }],
           },
         },
       ],
@@ -107,7 +107,7 @@ describe('publishing helpers', () => {
 
     const assets = collectPublishAssets(content);
 
-    expect(assets.images).toEqual(['cover-b.png', 'segment-1.png']);
+    expect(assets.images).toEqual(['/tmp/cover-b.png', '/tmp/segment-1.png']);
     expect(assets.note).toBe('第一段\n\n#AI工具');
     expect(assets.ready).toBe(true);
   });

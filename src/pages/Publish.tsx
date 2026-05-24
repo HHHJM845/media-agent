@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Check, Eye, ImagePlus, LogIn, RefreshCw, Rocket, Send, X } from 'lucide-react';
+import { Check, Eye, ImagePlus, LogIn, PackageCheck, RefreshCw, Rocket, Send, X } from 'lucide-react';
 import { Header } from '../components/Header';
 import { useAppState } from '../domain/AppStateContext';
-import { PublishPlatform, PublishRecord } from '../domain/content';
+import { ContentItem, PublishPlatform, PublishRecord } from '../domain/content';
 import {
   collectPublishAssets,
   completePublishPreparation,
@@ -36,6 +36,8 @@ export function Publish() {
   const content = useMemo(() => rawContent ? ensurePublishRecords(rawContent) : undefined, [rawContent]);
   const [sauStatus, setSauStatus] = useState<SauStatus | null>(null);
   const [checkingSau, setCheckingSau] = useState(false);
+  const [exportingPackage, setExportingPackage] = useState(false);
+  const [exportResult, setExportResult] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
     void loadSauStatus();
@@ -74,6 +76,7 @@ export function Publish() {
 
   const publishAssets = collectPublishAssets(content);
   const images = publishAssets.images;
+  const previewImages = collectPreviewImages(content);
   const note = publishAssets.note;
   const selectedRecords = (content.publish_records || []).filter((record) => record.selected);
   const preparedCount = selectedRecords.filter((record) => record.status === 'prepared').length;
@@ -138,6 +141,40 @@ export function Publish() {
     void loadSauStatus();
   };
 
+  const exportPublishPackage = async () => {
+    setExportingPackage(true);
+    setExportResult(null);
+
+    try {
+      if (!publishAssets.ready) {
+        throw new Error('发布素材未全部审核通过');
+      }
+
+      const response = await fetch('http://localhost:3001/api/publish-package/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contentId: content.id,
+          title: content.title,
+          note,
+          tags: content.tags,
+          images,
+        }),
+      });
+      const payload = await response.json();
+
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error || '导出发布包失败');
+      }
+
+      setExportResult({ type: 'success', message: `已导出到 ${payload.dir}` });
+    } catch (error) {
+      setExportResult({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setExportingPackage(false);
+    }
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-surface-bright relative">
       <Header leftContent={<h1 className="text-h2 font-bold text-primary-container">CreatorWorkbench</h1>} />
@@ -180,12 +217,12 @@ export function Publish() {
             <div className="bg-surface-container-lowest border border-outline-variant rounded-xl shadow-sm p-lg space-y-md">
               <div className="relative group">
                 <div className="aspect-video w-full rounded-lg overflow-hidden border border-outline-variant bg-surface-container-low">
-                  {images[0] && <img src={images[0]} className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500" />}
+                  {previewImages[0] && <img src={previewImages[0]} className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500" />}
                 </div>
                 <div className="absolute top-sm left-sm bg-primary-container/90 text-white px-sm py-0.5 rounded text-caption font-bold backdrop-blur">封面图</div>
               </div>
               <div className="grid grid-cols-2 gap-md">
-                {images.slice(1, 3).map((image, index) => (
+                {previewImages.slice(1, 3).map((image, index) => (
                   <div key={`${image}-${index}`} className="aspect-square rounded-lg overflow-hidden border border-outline-variant relative group">
                     <img src={image} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                   </div>
@@ -257,6 +294,28 @@ export function Publish() {
                 </div>
 
                 <button
+                  onClick={() => void exportPublishPackage()}
+                  disabled={!publishAssets.ready || exportingPackage}
+                  className={cn(
+                    "w-full text-label-lg font-bold py-sm rounded-lg transition-all flex items-center justify-center gap-sm border",
+                    !publishAssets.ready || exportingPackage
+                      ? "bg-surface-container-high text-on-surface-variant border-outline-variant cursor-not-allowed"
+                      : "bg-surface-container-lowest text-primary-container border-primary-container/30 hover:bg-primary-container/10"
+                  )}
+                >
+                  <PackageCheck className="w-5 h-5" />
+                  {exportingPackage ? '导出中' : '导出发布包'}
+                </button>
+                {exportResult && (
+                  <p className={cn(
+                    "text-caption font-bold px-md text-center break-all",
+                    exportResult.type === 'success' ? "text-secondary" : "text-error"
+                  )}>
+                    {exportResult.message}
+                  </p>
+                )}
+
+                <button
                   onClick={() => {
                     selectedRecords
                       .filter((record) => record.status !== 'preparing')
@@ -281,6 +340,26 @@ export function Publish() {
       </main>
     </div>
   );
+}
+
+function collectPreviewImages(content: ContentItem): string[] {
+  const cover = content.cover_image?.status === 'approved'
+    ? findSelectedImageSrc(content.cover_image)
+    : undefined;
+  const segmentImages = content.segments.map((segment) => (
+    segment.image_group?.status === 'approved'
+      ? findSelectedImageSrc(segment.image_group)
+      : undefined
+  ));
+
+  return [cover, ...segmentImages].filter(Boolean) as string[];
+}
+
+function findSelectedImageSrc(group: NonNullable<ContentItem['cover_image']>): string | undefined {
+  const selected = group.candidates.find((candidate) => candidate.id === group.selected_candidate_id);
+  const approved = group.candidates.find((candidate) => candidate.status === 'approved');
+
+  return selected?.src || approved?.src;
 }
 
 function PlatformRow({
